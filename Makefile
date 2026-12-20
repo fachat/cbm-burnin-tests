@@ -19,6 +19,10 @@ romcheck: romcheck.c
 ${PRGS}: % : %.lst
 	petcat -w40 -o $@ $<
 
+rebuild:
+	rm -f pet_burnin
+	make
+
 clean:
 	rm -f pet_burnin.lab romcheck
 

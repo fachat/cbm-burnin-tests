@@ -43,6 +43,11 @@ do_test
 	sta $e84e	; disable all via ints
 	sta $e84d	; clr all int flags
 
+	; keep the timing loop below inside one memory page: a branch that
+	; crosses a page takes one cycle more (emulation mode), which changes
+	; the result. Pads with NOPs (if needed) before the timer is started.
+	; 10 = bytes from here to the loop start, $fc = last allowed low byte
+	.dsb (((*+10)&$ff) > $fc) * (256-((*+10)&$ff)), $ea
 	; set and start timer
 	lda #$ff
 	sta $e844

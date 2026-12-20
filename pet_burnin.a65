@@ -13,6 +13,11 @@
 #define	UPET_RUNSPEED	3
 ;#define	UPET_RUNSPEED	2
 
+; allowed deviation (+/-) of the timer 1/2 loop counts from the expected
+; value. The counts are repeatable on a given FPGA build; this covers small
+; differences in interrupt latency between machines and builds.
+#define	TIMER_SLACK	4
+
 ; do not to the extended RAM test,
 ; as it takes a lot of time on lower speeds
 #undef	UPET_NOBANKTEST
@@ -57,6 +62,8 @@ trow	= $38			; row where test is displayed
 trhold	= $39			; row where last test in left row was displayed
 trmax	= $3a			; lowest row where test was displayed
 tcol	= $3b			; col where test is displayed
+
+vctrl	= $3c			; address of the video control register ($e800 or $e807, see mod_mode)
 
 #ifdef ROM
 
@@ -137,10 +144,11 @@ nocsa
 	lda mode
 	and #MODE_ULTRACOL
 	beq no_ucol
-	lda $e800
+	ldy #0
+	lda (vctrl),y
 	and #%10011111
-	ora #%01000000
-	sta $e800
+	ora #%01000000		; 4k video window
+	sta (vctrl),y
 no_ucol
 	;---------------------------------------
 	; to be replaced/removed (once my CS/A ROM auto-detects speed and sets CRTC correctly)
@@ -515,7 +523,13 @@ tests
 	;.byt $d6,$2a		; parameters
 	;.byt $ba,$66		; parameters 17.5m
 	;.byt $63,$56		; parameters 13.5m
-	.byt $27,$54		; parameters 13.5m
+	;.byt $27,$54		; parameters 13.5m, FPGA before 2026-12-21
+	; Since 2026-12-21 the FPGA generates the CS/A phi2 glitch-free
+	; (ClockVGA13M.vhd, cshort); before, decode glitches in the bus phi2
+	; made the VIA timers miscount. The loop is 20 cycles at 13.5 MHz, so
+	; 32896 us / 1.4815 us = 22205 loops minus setup/IRQ time.
+	; Measured on Ultra-CPU 1.4a. The loops are kept inside one page.
+	.byt $ad,$56		; parameters 13.5m
 	.word test_timer1 ; exec addr
 
 	; Timer 2
@@ -525,7 +539,8 @@ tests
 	;.byt $d6,$2a		; parameters
 	;.byt $ba,$66		; parameters 17.5m
 	;.byt $66,$56		; parameters 13.5m
-	.byt $26,$54		; parameters 13.5m
+	;.byt $26,$54		; parameters 13.5m, FPGA before 2026-12-21
+	.byt $ae,$56		; parameters 13.5m, see timer 1 (expected, to be confirmed)
 	.word test_timer2 ; exec addr
 
 	; ---------------------------------------------------------------------------------

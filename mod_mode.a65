@@ -4,6 +4,13 @@
 	lda #0
 	sta mode
 
+	; video control register: $e800 on the CPLD Micro-PET and older FPGAs,
+	; $e807 on current FPGAs (see the Micro-PET check below)
+	lda #<$e800
+	sta vctrl
+	lda #>$e800
+	sta vctrl+1
+
 	; ------------------------
 	; CS/A detection
 	.(
@@ -107,12 +114,14 @@ no8296
 	ldx $9000
 	inc $9000
 	cpx $9000
-	bne noupet	; switch even though write protect is on
+	bne noupet0	; switch even though write protect is on
 	lda #$e0
 	sta $e801	; disable write protect
 	inc $9000
 	cpx $9000
-	beq noupet	; stays the same even though write potect is off
+	bne isupet	; stays the same even though write potect is off
+noupet0	jmp noupet
+isupet
 
 	lda #UPET_RUNSPEED
 	sta $e803	; default to 12 MHz
@@ -120,6 +129,78 @@ no8296
 	lda mode
 	ora #MODE_UPET
 	sta mode
+
+	; check where the video control register is. Current FPGAs have it at $e807
+	; ($e800 is the register bank select there), the CPLD Micro-PET and older
+	; FPGAs at $e800. Bit 2 of the video control register switches $8xxx between
+	; the video window in VRAM (0) and Fast RAM (1), so we check if writing
+	; bit 2 in $e807 changes the memory mapping at $8000.
+	; Note: X holds the original value of $9000 here
+	.(
+	txa
+	pha			; save original $9000 value
+
+	lda $e807
+	pha			; original value of $e807
+
+	and #%11111011		; bit 2 = 0: video window at $8000
+	sta $e807
+	ldx $8000		; save original value of the video window
+	lda #$55
+	sta $8000
+
+	pla
+	pha
+	ora #%00000100		; bit 2 = 1: Fast RAM at $8000
+	sta $e807
+	ldy $8000		; save original value of Fast RAM
+	lda #$aa
+	sta $8000
+
+	pla
+	pha
+	and #%11111011		; back to the video window
+	sta $e807
+	lda $8000
+	sta tmp1		; $55 if $e807 switched the mapping, $aa if not
+
+	; restore the memory in reverse order. If $e807 does not switch the
+	; mapping, both are the same location, and it gets X, the original value
+	pla
+	pha
+	ora #%00000100
+	sta $e807
+	sty $8000		; Fast RAM
+	pla
+	pha
+	and #%11111011
+	sta $e807
+	stx $8000		; video window
+
+	pla
+	sta $e807		; restore the original value of $e807
+
+	pla
+	tax			; restore original $9000 value
+
+	lda tmp1
+	cmp #$55
+	bne vctrl_e800
+
+	; current FPGA: video control at $e807. All of these are Ultra-PET/-CPU,
+	; even when the colour RAM is switched off (e.g. in the compatible mode)
+	lda #<$e807
+	sta vctrl
+	lda #>$e807
+	sta vctrl+1
+
+	lda mode
+	ora #MODE_ULTRACOL
+	sta mode
+	jmp ckdone
+
+vctrl_e800
+	.)
 
 ckultr
 
@@ -156,9 +237,20 @@ ckultr
 	sta mode
 
 noultra	sty $8800
+	; restore the video control register. The older FPGAs can read it back,
+	; but on the CPLD Micro-PET the control registers are write-only, so the
+	; value read above is undefined. There, set what the firmware sets for
+	; the 80 columns that the burn-in always uses on the Micro-PET
+	; (80 columns, screen window at $8xxx, duplicate raster lines).
 	pla
-	sta $e800
+	tay
+	lda mode
+	and #MODE_ULTRACOL
+	bne restvc
+	ldy #%00010010
+restvc	sty $e800
 
+ckdone
 	; move restore of 8296 mode after colour check
 	; as 8296 disables colour mem mapping in second half
 	; of $8xxx window, so ultra check would always fail.	

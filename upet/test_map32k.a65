@@ -46,6 +46,12 @@ l	lda testcode,x
 	bne l
 	.)
 
+	; the wide mapping (and the read back of $e802) is only available
+	; on the Ultra-PET/-CPU; on the CPLD Micro-PET $e802 is write-only
+	lda mode
+	and #MODE_ULTRACOL
+	sta wideok-testcode+$9000
+
 	jsr $9000
 
 	bcs bad
@@ -76,6 +82,12 @@ testcode .(
 	bcs end
 
 	; -----------
+	; no colour (CPLD Micro-PET): write-only $e802, only Fast RAM mapping
+	lda wideok-testcode+$9000
+	clc
+	beq end
+
+	; -----------
 	; check whether the wide mapping is available,
 	; i.e. whether all 8 bits of $e802 are read back
 	lda #$10
@@ -99,6 +111,10 @@ end
 	sta $e802
 	plp
 	rts
+
+	; set before running the test code: non-zero if the Ultra-PET/-CPU
+	; wide mapping may be available
+&wideok	.byt 0
 
 	; -----------
 	; test pages first to last-1

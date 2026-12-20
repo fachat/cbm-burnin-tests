@@ -20,7 +20,6 @@ m_upet_vmap
 
 test_vmap .(
 
-VCTRL	=$e800
 VMAPREG	=$e805
 NUMMAPS	=8
 TESTAREA=$8000
@@ -33,10 +32,26 @@ savel	lda TESTAREA,x
 	inx
 	bne savel
 
+	; save $e805 and $e801. They can only be read back on the
+	; Ultra-PET/-CPU; on the CPLD Micro-PET they are write-only, so use
+	; the values set before: $e805 = 2 (standard video mapping, see
+	; mod_mode), and $e801 = $e0 or $e8 (8296 mode), as in mod_mode
+	lda mode
+	and #MODE_ULTRACOL
+	beq wronly
 	lda VMAPREG
 	pha
 	lda MCTRL
+	jmp saved
+wronly	lda #2
 	pha
+	lda mode
+	and #MODE_8296
+	beq no8296
+	lda #$e8
+	.byt $2c
+no8296	lda #$e0
+saved	pha
 	and #%11110111
 	sta MCTRL
 
@@ -69,9 +84,6 @@ bad	;tya		; 32k bank
 	txa
 	jsr hexout
 	jsr spout
-
-	pla
-	sta VCTRL
 
 	ldy #22
 	jmp errout	

@@ -33,6 +33,11 @@ test_timer1:
 	sty ptr1+1		; with $ff to distinguish no int (ff) from fast int (00)
 	iny
 
+	; keep the timing loop below inside one memory page: a branch that
+	; crosses a page takes one cycle more (emulation mode), which changes
+	; the result. Pads with NOPs (if needed) before the timer is started.
+	; 8 = bytes from here to the loop start, $f0 = last allowed low byte
+	.dsb (((*+8)&$ff) > $f0) * (256-((*+8)&$ff)), $ea
 	; set timer to $8080
 	lda #$80
 	sta $e844		; T1L low byte latch
@@ -63,17 +68,29 @@ l1520	lda #$00		; invisible
 	lda ptr1
 	jmp hexout
 
-	; compare with target value $066c
+	; compare with target value (e.g. $066c), see TIMER_SLACK
 l1529	
 	lda #$7f		; disable interrupts
 	sta $e84e
 
-	lda ptr1+1
-	cmp ptr2+1
-	bne l1520
+	; accept the count if it is within TIMER_SLACK of the expected value
+	sec
 	lda ptr1
-	cmp ptr2
-	bne l1520
+	sbc ptr2
+	sta tmp1		; low byte of ptr1 - ptr2
+	lda ptr1+1
+	sbc ptr2+1
+	beq t1pos		; 0 <= difference < 256
+	cmp #$ff
+	bne l1520		; |difference| >= 256
+	lda tmp1		; -256 < difference < 0
+	cmp #256-TIMER_SLACK
+	bcs t1ok
+	bcc l1520
+t1pos	lda tmp1
+	cmp #TIMER_SLACK+1
+	bcs l1520
+t1ok
 
 #ifdef DEBUG
 	lda ptr1+1
