@@ -381,8 +381,20 @@ nopage	jmp test
 	; ------------------------------
 	; end of loop
 
-endloop	clc
-	inc pattrn
+endloop	inc pattrn
+
+	; on the colour (FPGA) models, show the cycles with
+	; a new border colour in each cycle
+	lda mode
+	and #MODE_ULTRACOL
+	beq nobrdr
+	lda #34			; VICCY r34: border colour
+	sta $e880
+	lda pattrn
+	and #$0f
+	sta $e881
+nobrdr
+	clc
 
 	; increase cycles counter (in decimal mode)
 	sed

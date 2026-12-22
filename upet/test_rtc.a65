@@ -1,13 +1,50 @@
-
-
 test_up_rtc:
 	; ----------------------------------
-	; Micro-PET RTC 
+	; Micro-PET RTC (MCP7951x / MCP7952x)
 	;
-	; This test probes the RTC chip on the Micro-PET.
-	; The test uses two bytes of the SRAM (which are
-	; saved and restored), and the 1/100 counter to
-	; check the clock.
+	; Tests the battery buffered SRAM and the clock of the
+	; RTC chip.
+	;
+	; SRAM: all 64 bytes ($20-$5f) are saved, written with two
+	; patterns (each byte depends on its address, so address
+	; problems are found as well), read back and compared, and
+	; then restored - also if the test fails.
+	;
+	; Clock: if the oscillator is not running (ST bit clear), it
+	; is started (with battery backup enabled), and the test waits
+	; until the chip reports OSCRUN. Then the time between two
+	; changes of the seconds register is measured with VIA timer 2,
+	; which counts the 1 MHz system clock (extended in software by
+	; counting its wraps), so the result does not depend on the CPU
+	; speed. Polling the register over SPI adds less than 0.1 ms.
+	; The test accepts 998-1002 ms (+-0.2%); a crystal is far more
+	; accurate than that, so a failure means one of the two clocks is
+	; wrong (or the RTC trimming is set very far off).
+	;
+	; (An earlier version measured five 1/100 s intervals. Those are
+	; not all of the same length, so seconds are used instead.)
+	;
+	; The chip allows at most 5 MHz SPI clock, so the slow SPI
+	; clock (bit 3 in the SPI control register) is used, as in
+	; the boot code (see SPI_RTC). Each byte is clocked by writing to the data
+	; register and read from the peek register. A read of the data
+	; register would also start a transfer, but the busy bit only
+	; shows it once the shift register runs. After each write the
+	; busy bit is only polled after a short wait, see xfer (only
+	; needed with FPGA builds before December 2026, where the busy
+	; bit could read as "idle" when a byte was just started).
+	;
+	; Error output:
+	;   R aaeerrss  - SRAM address aa read rr, expected ee;
+	;                 ss is the value read again in a separate transfer
+	;   S aaffss    - two reads of SRAM address aa gave ff and ss;
+	;                 nothing has been written
+	;   O ww        - oscillator does not run (RTCWKDAY register ww)
+	;   T tttttt    - one second took tttttt VIA clock cycles (hex):
+	;                 $0f4240 on the FPGA (1 MHz), $0fe503 on the
+	;                 CPLD (1.0417 MHz); ffffff: the seconds did not
+	;                 change within 20 wraps of T2 (about 1.3 s)
+	; All outputs have the same length, to overwrite older ones.
 	;
 	.(
 
@@ -15,310 +52,488 @@ SPICTRL	=$e808
 SPIDATA	=$e809
 SPIPEEK	=$e80a
 
+; RTC chip, SPI mode 0, slow clock (500 kHz). The fast clock (memclk/2 =
+; 6.75 MHz with the 54 MHz system clock) is above the 5 MHz of the datasheet.
+; Note: FPGA builds before December 2026 have an unreliable slow clock
+; (see fpga/SPI.md), with them this test fails with S or R errors.
+SPI_RTC	=5+8		; slow clock
+;SPI_RTC	=5		; fast clock
+SPI_NONE=7		; no device selected
+
 READ	=%00010011	; read RTCC/SRAM
 WRITE	=%00010010	; write RTCC/SRAM
 
+SRAM	=$20		; SRAM start address
+SRAMLEN	=64
+
+VIA_T2L	=$e848
+VIA_T2H	=$e849
+VIA_ACR	=$e84b
+VIA_IFR	=$e84d
+VIA_IER	=$e84e
+
 	lda #3		; full speed
 	sta $e803
+
+	; flush the SPI interface: clock one byte with no device
+	; selected, so that a transfer still running or pending from
+	; earlier use is finished, and the next byte starts aligned.
+	lda #SPI_NONE+8
+	sta SPICTRL
+	lda #$ff
+	jsr xfer
+	lda #SPI_NONE
+	sta SPICTRL
 
 	; --------------------------
 	; test SRAM
 
 	.(
-	lda #$20
-	jsr r2reg
-	stx backup
-	sty backup+1
+	; save SRAM
+	lda #SRAM
+	jsr rdstart
+	ldx #0
+sv	jsr rdbyte
+	sta backup,x
+	inx
+	cpx #SRAMLEN
+	bne sv
+	jsr deselect
 
+	; read it again and compare, so that nothing is written
+	; when reading from the chip does not work reliably
+	; (a wrong address byte in a write could change the clock
+	; registers)
+	lda #SRAM
+	jsr rdstart
+	ldx #0
+ck	jsr rdbyte
+	cmp backup,x
+	bne spibad
+	inx
+	cpx #SRAMLEN
+	bne ck
+	jsr deselect
+
+	; two passes with different patterns
 	lda pattrn
-	tax
+	jsr srpass
+	bcs sramerr
+	lda pattrn
 	eor #$ff
-	tay
-	lda #$20
-	jsr w2reg
+	jsr srpass
+	bcs sramerr
 
-	lda #$20
-	jsr r2reg
-	cpx pattrn
-	bne sramerr
-	tya
-	eor #$ff
-	cmp pattrn
-	bne sramerr
+	jsr restore
+	jmp rtcc
 
-	ldx backup
-	ldy backup+1
-	lda #$20
-	jsr w2reg
-
-	jmp rtcc		; OK for SRAM
-
-sramerr	lda #$00
+spibad	sta tmp
+	jsr deselect
+	lda #$00
 	ldy #$16		; "BAD"
-	jsr badout		; l7c8
+	jsr badout
+	jsr spout
+	lda #"S"
+	jsr chrout
+	txa
+	clc
+	adc #SRAM
+	jsr hexout		; address
+	lda backup,x		; first read
+	jsr hexout
+	lda tmp			; second read
+	jsr hexout
+	jsr spout
+	jsr spout
+	jsr spout
+	jmp end
+
+sramerr	; X= offset, A= read value, pat= pattern
+	sta tmp
+	stx tmp+1
+	jsr restore
+
+	lda #$00
+	ldy #$16		; "BAD"
+	jsr badout
 
 	jsr spout
 	lda #"R"
 	jsr chrout
+	lda tmp+1
+	clc
+	adc #SRAM
+	jsr hexout		; address
+	lda tmp+1
+	eor pat			; expected
+	jsr hexout
+	lda tmp			; read
+	jsr hexout
+	lda tmp+1		; and read it again, alone
+	clc
+	adc #SRAM
+	tay
+	jsr r1reg
+	jsr hexout
 	jsr spout
+	jmp end
 
-	lda pattrn
-	jsr hexout
-	lda #$20
-	jsr r2reg
-	tya
-	jsr hexout
+	; write the pattern AC xor offset into all SRAM bytes,
+	; read back and compare.
+	; c=0: ok, c=1: error, with X= offset, AC= read value
+srpass	sta pat
+	lda #SRAM
+	jsr wrstart
+	ldx #0
+wr	txa
+	eor pat
+	jsr xfer
+	inx
+	cpx #SRAMLEN
+	bne wr
+	jsr deselect
+
+	lda #SRAM
+	jsr rdstart
+	ldx #0
+rd	jsr rdbyte
+	sta tmp
 	txa
-	jsr hexout
+	eor pat
+	cmp tmp
+	bne srbad
+	inx
+	cpx #SRAMLEN
+	bne rd
+	jsr deselect
+	clc
 	rts
+srbad	jsr deselect
+	lda tmp
+	sec
+	rts
+
+	; write back the saved SRAM content
+restore	lda #SRAM
+	jsr wrstart
+	ldx #0
+rs	lda backup,x
+	jsr xfer
+	inx
+	cpx #SRAMLEN
+	bne rs
+	jmp deselect
 	.)
 
 	; --------------------------
 	; test RTCC
 rtcc	.(
+	php
+	pla
+	sta psave		; save the interrupt flag
+	sei
 
-	; init clock
-	lda #1
-	sta cntr2		; init wait timer
+	lda VIA_ACR
+	sta acr			; save ACR
+	and #%11011111		; T2 one-shot (count system clock)
+	sta VIA_ACR
+	lda #%00100000
+	sta VIA_IER		; no T2 interrupt
 
-	ldy #0			; register 0
+	; is the oscillator enabled?
+	ldy #1
 	jsr r1reg
-	sta comp		; value to compare
-	iny			; register 1
-	jsr r1reg
-	tax
-	bmi tloop		; is already running
+	bmi running
 
-	; enable battery backup
+	; no, enable battery backup and start the oscillator
 	ldy #4
 	jsr r1reg
-	ora #8
+	ora #%00001000		; VBATEN
+	ldy #4
 	jsr w1reg
 
-	ldy #8
-	jsr r1reg
-	lda #64			; alm_no + sqwen + clko_01
+	ldy #8			; as before: control register
+	lda #%01000000		; SQWEN, no alarms, 1 Hz
 	jsr w1reg
 
 	ldy #1
 	jsr r1reg
-	ora #$80		; start clock
+	ora #%10000000		; ST
+	ldy #1
 	jsr w1reg
 
-	; wait for init
+running	; wait (up to about 3 s) until the oscillator runs
 	lda #60
-	sta cntr2
+	sta cnt2
+wosc	ldy #4
+	jsr r1reg
+	and #%00100000		; OSCRUN
+	bne oscok
+	jsr wait50		; 50 ms
+	dec cnt2
+	bne wosc
 
-tloop	.(
-	; count cntr until RTC R0 changes
-	lda #0
-	sta cntr		; count
-	sta cntr+1		; count
-tl0
-	lda #0			; registers 0/1 to y/x
-	jsr r2reg
-
-	inc cntr
-	bne tl1
-	inc cntr+1
-	bne tl1
-
-	lda cntr2
-	beq badx
-
-tl1 	cpy comp
-	beq tl0
-	sty comp		; new value to compare
-
-	dec cntr2
-	bne tloop
-	.)
-
-	; reset counter
-	lda #0
-	sta cntr
-	sta cntr+1
-	
-	.(
-tloop2	lda #0
-	jsr r2reg
-	cpy comp		; has value changed?
-	bne xloop		; yes, then exit loop
-	inc cntr
-	bne tloop2
-	inc cntr+1
-	bne tloop2
-	.)
-
-	; init did not find a change in R0
-badx
-	; counter mismatch
-bad
+	ldy #4
+	jsr r1reg
+	sta tmp
+	jsr rtcend
 	lda #$00
-	ldy #$16
+	ldy #$16		; "BAD"
+	jsr badout
+	jsr spout
+	lda #"O"
+	jsr chrout
+	lda tmp
+	jsr hexout
+	ldx #7
+pad	jsr spout
+	dex
+	bne pad
+	jmp end
+
+oscok	; window for the measured time (x= 0: FPGA, 3: CPLD)
+	ldx #0
+	lda mode
+	and #MODE_ULTRACOL
+	bne fpga
+	; the CPLD Micro-PET clocks the VIAs with the CPU clock except
+	; in the 1 MHz mode, where they get their own 50 MHz / 48 =
+	; 1.0417 MHz clock. So measure in the 1 MHz mode.
+	lda #0
+	sta $e803
+	ldx #3
+fpga	stx win
+
+	; synchronize to a change of the seconds
+	jsr startt2
+	ldy #1
+	jsr r1reg
+	and #$7f
+	sta tmp
+	jsr wchange
+	bcs timeout
+
+	; and measure one second, until the next change
+	jsr startt2
+	jsr wchange
+	bcs timeout
+
+	; elapsed time = wraps * 65536 + ($ffff - T2)
+	jsr track		; count a wrap since the last check
+	jsr readt2		; AC= hi, XR= lo
+	cmp lasthi		; and one between track and readt2
+	beq nowrap
+	bcc nowrap
+	inc wraps
+nowrap	eor #$ff
+	sta time+1
+	txa
+	eor #$ff
+	sta time
+	lda wraps
+	sta time+2
+	jsr rtcend
+
+	; check minimum <= time <= maximum
+	ldx win
+	lda time
+	cmp tmin,x
+	lda time+1
+	sbc tmin+1,x
+	lda time+2
+	sbc tmin+2,x
+	bcc rtcbad
+	lda tmax,x
+	cmp time
+	lda tmax+1,x
+	sbc time+1
+	lda tmax+2,x
+	sbc time+2
+	bcc rtcbad
+
+	jsr okout
+	jmp end
+
+timeout	lda #$ff
+	sta time
+	sta time+1
+	sta time+2
+	jsr rtcend
+rtcbad	lda #$00
+	ldy #$16		; "BAD"
 	jsr badout
 	jsr spout
 	lda #"T"
 	jsr chrout
-	lda comp		; compare value
+	lda time+2
 	jsr hexout
-	lda cntr+1		; counter hi
+	lda time+1
 	jsr hexout
-	lda cntr		; counter low
+	lda time
 	jsr hexout
+	jsr spout
+	jsr spout
+	jsr spout
+	jmp end
 
-	lda #UPET_RUNSPEED
-	sta $e803
+	; wait until the seconds (register 1, without the ST bit) differ
+	; from tmp, then store the new value in tmp.
+	; c=1 when no change within about 1.3 s
+wchange	.(
+wl	jsr track
+	bcs to
+	ldy #1
+	jsr r1reg
+	and #$7f
+	cmp tmp
+	beq wl
+	sta tmp
+	clc
+	rts
+to	rts
+	.)
+
+	; count the wraps of T2 (it counts down from $ffff, and in one-shot
+	; mode goes on counting after $0000). Called often enough (at least
+	; every 256 us, the reads over SPI take less than 100 us) to see
+	; every wrap as the high byte getting larger.
+	; c=1 after 20 wraps (1.3 s)
+track	.(
+	lda VIA_T2H
+	tax
+	cmp lasthi
+	stx lasthi
+	beq nw
+	bcc nw
+	inc wraps
+nw	lda wraps
+	cmp #20
+	rts
+	.)
+
+	; start T2 at $ffff (also clears its IFR bit)
+startt2	lda #$ff
+	sta VIA_T2L
+	sta VIA_T2H
+	sta lasthi
+	lda #0
+	sta wraps
 	rts
 
-	; counter value depends on speed and code
-	;
-	; Note: as we count changes in the 1/100s
-	; timer value, we observe the variations that
-	; the RTC chip does to keep the interval 
-	; right on average, without having a 1/100
-	; clock signal available.
-	;
-	; The timer runs 24 intervals with 41 internal
-	; clock cycles, and one interval with 40 clock
-	; cycles, i.e. 1024 internal clock cycles for 
-	; 25/100 sec. The internal clock is 4096 kHz.
- 
-	; current values are
-	; - $02b1 = short 1/100 interval (one of 25)
-	; - $0216/16 = normal 1/100 interval (24/25)	
-	;
-xloop	
-	lda cntr+1
-	cmp #2			; @ 17 Mhz
-	bne bad
-	lda cntr
-	; lowest
-	cmp #$b0		; @ 17 MHz
-	bcc bad
-	; highest
-	cmp #$b2		; @ 17 MHz
-	bcs bad
-;	; lower value of upper interval
-;	cmp #$fb
-;	bcs ok
-;	; upper value of lower interval
-;	cmp #$f0
-;	bcs bad
-ok	
-	lda #UPET_RUNSPEED
-	sta $e803
-
-	jmp okout
+	; read T2 into AC (hi) / XR (lo)
+readt2	.(
+rl	lda VIA_T2H
+	ldx VIA_T2L
+	cmp VIA_T2H		; hi byte changed while reading lo?
+	bne rl
+	rts
 	.)
+
+	; wait 50 ms
+wait50	.(
+	lda #<50000
+	sta VIA_T2L
+	lda #>50000
+	sta VIA_T2H
+wl	lda VIA_IFR
+	and #%00100000
+	beq wl
+	rts
+	.)
+
+	; restore the VIA and the interrupt flag
+rtcend	lda acr
+	sta VIA_ACR
+	lda psave
+	pha
+	plp
+	rts
+	.)
+
+end	lda #UPET_RUNSPEED
+	sta $e803
+	rts
 
 	; ------------------------------------------------------------
-	; access routines for the RTC chip. 
-	; using the SPI routines
-	;
-	; note that the test program may run with 17.5MHz
-	; and the SPI clock runs with 4 MHz to accomodate the 
-	; maximum SPI clock speed of the RTC chip
-	; So, to transfer 8 bits at 4MHz, we need 1.8 usec,
-	; which is 31 clock cycles
+	; access routines for the RTC chip
 
-spiwait	.(
-	bit SPICTRL
-	bmi spiwait
-	rts
-;			; jsr = 5 cycl
-;	lda #4		; 2
-;wl	sec		; N * 2
-;	sbc #1		; N * 2
-;	bne wl		; N * 3 - 1
-;	rts		; 3
-	.)
-
-	; write to bytes
-	; AC= reg#, YR= 1st byte of data, XR 2nd byte of data
-w2reg	.(
-	pha
-	lda #5
-	sta SPICTRL
-	lda #WRITE
+	; transfer one byte: send AC, return the received byte in AC
+	; XR and YR are unmodified
+xfer	.(
 	sta SPIDATA
-	jsr spiwait
-	pla
-	sta SPIDATA		; address first byte (from AC)
-	jsr spiwait
-	sty SPIDATA		; write first data byte 
-	jsr spiwait
-	stx SPIDATA		; write second data byte
-	jsr spiwait
-	lda #0
-	sta SPICTRL		; deselect
+	; wait until the transfer has surely started (with the slow
+	; clock up to 1 us), before polling the busy bit: at the start,
+	; run_sr is set and txd_valid cleared on the same clock edge,
+	; so a read of the busy bit at that moment can see "idle"
+	; (8 * 7 cycles = 4 us at 13.5 MHz, longer at lower speed)
+	lda #8
+dl	clc
+	adc #$ff
+	bne dl
+wl	bit SPICTRL
+	bmi wl
+	lda SPIPEEK
 	rts
 	.)
 
-	; write one byte
-	; YR= reg#, AC= data
-w1reg	.(
-	pha
-	lda #5
-	sta SPICTRL
-	lda #WRITE
-	sta SPIDATA
-	jsr spiwait
-	sty SPIDATA		; address first byte (from AC)
-	jsr spiwait
-	pla
-	sta SPIDATA		; write first data byte 
-	jsr spiwait
-	lda #0
-	sta SPICTRL		; deselect
-	rts
-	.)
+	; receive one byte into AC (sends 0)
+rdbyte	lda #0
+	jmp xfer
 
-	; read two bytes
-	; AC= reg#, out -> YR= 1st byte of data, XR 2nd byte of data
-r2reg	.(
-	pha
-	lda #5
-	sta SPICTRL
+	; select the chip and send command READ (rdstart) or
+	; WRITE (wrstart) with the address in AC
+rdstart	pha
 	lda #READ
-	sta SPIDATA
-	jsr spiwait
-	pla
-	sta SPIDATA		; address first byte
-	jsr spiwait
-	lda #0
-	sta SPIDATA		; trigger first data byte transfer
-	jsr spiwait
-	ldy SPIDATA		; read data and trigger next transfer
-	jsr spiwait
-	ldx SPIPEEK		; read second (last) byte
-	sta SPICTRL		; deselect
-	rts
-	.)
-
-	; read one byte
-	; YR= reg#, out -> AC=data, YR unmodified
-r1reg	.(
-	lda #5
+	bne start
+wrstart	pha
+	lda #WRITE
+start	pha
+	lda #SPI_NONE
 	sta SPICTRL
-	lda #READ
-	sta SPIDATA
-	jsr spiwait
-	sty SPIDATA		; address first byte
-	jsr spiwait
-	lda #0
-	sta SPIDATA		; trigger first data byte transfer
-	jsr spiwait
-	lda #0
-	sta SPICTRL		; deselect
-	lda SPIPEEK		; read last byte
+	lda #SPI_RTC
+	sta SPICTRL
+	pla
+	jsr xfer
+	pla
+	jmp xfer
+
+	; deselect the chip (when the last byte is done)
+deselect .(
+	lda #SPI_NONE
+	sta SPICTRL
 	rts
 	.)
 
-backup	.byt 0,0
-cntr	=backup
-comp	.byt 0
-cntr2	.byt 0
-	.)
+	; write one register: YR= address, AC= data
+w1reg	pha
+	tya
+	jsr wrstart
+	pla
+	jsr xfer
+	jmp deselect
 
+	; read one register: YR= address, out: AC= data
+r1reg	tya
+	jsr rdstart
+	jsr rdbyte
+	pha
+	jsr deselect
+	pla
+	rts
+
+backup	.dsb SRAMLEN,0
+pat	.byt 0
+tmp	.byt 0,0
+time	.byt 0,0,0
+win	.byt 0
+	; one second +-0.2% in VIA clocks: FPGA 1 MHz (998000-1002000),
+	; CPLD 50 MHz / 48 (1039583-1043750)
+tmin	.byt $70,$3a,$0f, $df,$dc,$0f
+tmax	.byt $10,$4a,$0f, $26,$ed,$0f
+lasthi	.byt 0
+wraps	.byt 0
+acr	.byt 0
+psave	.byt 0
+cnt2	.byt 0
+	.)
 
