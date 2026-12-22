@@ -21,9 +21,13 @@ test_ultra_speed:
 ;TARGET_4M	=$0ce5
 ;TARGET_FULL	=$33a8
 
-; 13.5M system clock
-TARGET_1M	=$0386
-TARGET_2M	=$0712
+; 13.5M system clock, 50 Hz video (720x576p50, 20000 us per frame)
+; The count depends on where in the 22 cycle loop the first interrupt
+; lands, and on whether the 8 bit counter wraps 3 or 4 times in the
+; frame (4 cycles each). At 1 MHz that gives $0385-$0387 (from the 65816
+; cycle counts), at 2 MHz $0711-$0713. The targets are the lowest values.
+TARGET_1M	=$0385
+TARGET_2M	=$0711
 TARGET_4M	=$0e2a	; e2b
 TARGET_FULL	=$2fdf
 

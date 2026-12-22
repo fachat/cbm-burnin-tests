@@ -697,7 +697,7 @@ tests
 
 	.byt 0,1
 	.byt 0,MODE_ULTRACOL
-	.word m_upet_speed
+	.word m_ultra_speed
 	.byt 0,0
 	.word test_ultra_speed
 
@@ -925,6 +925,7 @@ m_csa_atna	.asc "IEEE 488 ATNA",0
 
 m_upet_32k	.asc "UPET LOW 32K MAP",0
 m_upet_speed	.asc "UPET SPEED (60HZ)",0
+m_ultra_speed	.asc "UPET SPEED (50HZ)",0
 m_upet_rtc	.asc "UPET SRAM/RTC",0
 m_upet_bank1 	.asc "UPET BANK 1-7",0
 m_upet_bank2 	.asc "UPET BANK 9-F",0
