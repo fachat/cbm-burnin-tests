@@ -1,0 +1,177 @@
+
+	; this test tests the mapping of the upper 32k of bank 0
+	; ($8000-$ffff) with the high 32k bank register $e80b.
+	; It uses the same values as the low 32k bank register $e802:
+	;
+	;   $00-$0f  one of the 16 32k pages of the 512k Fast RAM
+	;            ($01, the reset value, is the normal memory)
+	;   $10-$1f  one of the 16 32k pages of the 512k Video RAM
+	;   $40-$4f  one of the 16 32k pages of the extended Fast RAM
+	;   $50-$5f  one of the 16 32k pages of the extended Video RAM
+	;            (only on the Ultra-CPU 3.0A, see MODE_EXTRAM)
+	;
+	; FPGAs from before 2026-12 do not have $e80b; there, it is an
+	; unused SPI address and reads 0. The test then prints N/A.
+	;
+	; The I/O page $e8xx, the screen window at $8000 and the write
+	; protection stay in place whatever $e80b says. So the test runs
+	; in the low 32k (as the whole program does), with interrupts
+	; disabled (as the ROM and its vectors are mapped away), and the
+	; write protection of $c000-$ffff switched off while it runs.
+	;
+	; Like the low 32k test, it fills the TESTAREA page of each tested
+	; 32k page with a unique pattern, for all ranges, then checks them
+	; all, through the window at TESTAREA and through the physical
+	; address (bank = page number / 2). This uses the same physical
+	; locations as the low 32k test (offset $6f00 in each 32k page).
+	; Each value written to $e80b must also read back.
+	;
+	; output on error: 32k page number, byte offset in TESTAREA page
+	; (offset ff with a wrong read back of $e80b)
+test_hibank .(
+
+TESTAREA=$ef00
+
+	; available? $e80b reads $01 after reset, and is only ever left at $01
+	lda $e80b
+	cmp #$01
+	beq avail
+	jmp naout
+avail
+	lda $e801
+	sta savewp
+	and #%01111111		; allow writes to $c000-$ffff
+	sta $e801
+
+	lda mode
+	and #MODE_EXTRAM
+	sta extok
+
+	; pass 0 fills all ranges, pass 1 checks them
+	lda #0
+	sta pass
+ploop
+	; Fast RAM pages $00-$0f
+	lda #$00
+	ldx #$10
+	jsr testrange
+	bcs end
+
+	; Video RAM pages $10-$1f
+	lda #$10
+	ldx #$20
+	jsr testrange
+	bcs end
+
+	lda extok
+	beq pnext
+
+	; extended Fast RAM pages $40-$4f and extended Video RAM pages $50-$5f
+	lda #$40
+	ldx #$60
+	jsr testrange
+	bcs end
+pnext
+	inc pass
+	lda pass
+	cmp #2
+	bne ploop
+	clc
+end
+	lda #$01		; normal upper 32k
+	sta $e80b
+	lda savewp
+	sta $e801
+	bcs bad
+	jmp okout
+bad	tya			; 32k page
+	jsr hexout
+	jsr spout
+	txa
+	jsr hexout
+	jsr spout
+	ldy #22
+	jmp errout
+
+	; -----------
+	; fill (pass 0) or check (pass 1) pages a to x-1
+	; returns c=0 if ok, c=1 if error with y=page and x=offset
+testrange .(
+	sta first
+	stx last
+	; start pattern, different for each range and from the low 32k test
+	clc
+	adc #$a5
+	sta patt
+
+	ldy first
+page	sty $e80b		; 32k page
+	ldx #$ff
+	cpy $e80b		; must read back
+	bne err
+
+	lda pass
+	bne check
+
+	; fill
+	ldx #0
+floop	lda patt
+	sta TESTAREA,x
+	inc patt
+	inx
+	bne floop
+	beq next		; always
+
+	; check
+check	; self-modifying code
+	tya
+	lsr
+	sta cmpl+3		; bank byte
+	lda #0
+	ror
+	ora #>(TESTAREA-$8000)
+	sta cmpl+2		; high address byte
+
+	ldx #0
+cloop	lda patt
+	cmp TESTAREA,x
+	bne err
+cmpl	cmp TESTAREA+$010000,x
+	bne err
+	inc patt
+	inx
+	bne cloop
+
+next	inc patt		; change for next page
+	iny
+	cpy last
+	bne page
+
+	clc
+	.byt $24
+err	sec
+	rts
+	.)
+
+	; print N/A, in the first cycle only (like okout)
+naout	.(
+	lda cycles
+	ora cycles+1
+	ora cycles+2
+	bne naend
+	lda #<m_na
+	ldx #>m_na
+	jmp strout
+naend	rts
+	.)
+
+m_na	.asc "N/A",0
+
+savewp	.byt 0
+extok	.byt 0
+patt	.byt 0
+first	.byt 0
+last	.byt 0
+pass	.byt 0
+	.)
+

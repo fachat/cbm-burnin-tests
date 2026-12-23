@@ -10,6 +10,12 @@
 	;            (only on FPGAs with the wide low 32k mapping)
 	;   $20-$3f  the CS/A bus (not tested here, as there is not
 	;            necessarily any memory on the bus)
+	;   $40-$4f  one of the 16 32k pages of the extended Fast RAM
+	;   $50-$5f  one of the 16 32k pages of the extended Video RAM
+	;            (only on the Ultra-CPU 3.0A, see MODE_EXTRAM)
+	;
+	; The value is the 32k page number, i.e. the physical address
+	; divided by $8000.
 	;
 	; Older FPGAs only use the lower four bits of $e802, and
 	; read back only those four bits. This is used to detect
@@ -19,12 +25,15 @@
 	; mapping, i.e. it checks for mirrors etc
 
 	; test procedure:
-	; for each tested 32k page,
-	; fill the TESTAREA page of each block with a unique pattern per block
-	; then go back to the start and check if patterns are still there,
+	; fill the TESTAREA page of each tested 32k page with a unique
+	; pattern per 32k page, for all ranges, then go back to the start
+	; and check if the patterns are still there. Filling all ranges
+	; before checking any finds a range that mirrors another one (e.g.
+	; the extended RAM showing the normal RAM). Each page is checked
 	; both through the low 32k window, and through the physical
 	; address of the page (Fast RAM at $00xxxx-$07xxxx, Video RAM at
-	; $08xxxx-$0fxxxx; i.e. bank = page number / 2)
+	; $08xxxx-$0fxxxx, extended RAM at $20xxxx-$2fxxxx; i.e. bank =
+	; page number / 2)
 	;
 	; Note: all values written to $e802 must be valid page numbers.
 	; In earlier versions, $20 was or'd into the bank value, which
@@ -51,6 +60,10 @@ l	lda testcode,x
 	lda mode
 	and #MODE_ULTRACOL
 	sta wideok-testcode+$9000
+	; the extended RAM pages, on the Ultra-CPU 3.0A only
+	lda mode
+	and #MODE_EXTRAM
+	sta extok-testcode+$9000
 
 	jsr $9000
 
@@ -69,42 +82,59 @@ bad	tya		; 32k bank
 	; as it re-maps the low 32k address space
 	; so, it also does not use stack or zp
 	; except per loop
-	; note: must fit in 256 byte (copied to $9000-$90ff)
+	; note: must fit in 256 bytes (copied to $9000-$90ff)
 testcode .(
-
-	; -----------
-	; Fast RAM pages $00-$0f
-	lda #$00
-	sta first
-	lda #$10
-	sta last
-	jsr testrange-testcode+$9000
-	bcs end
-
-	; -----------
-	; no colour (CPLD Micro-PET): write-only $e802, only Fast RAM mapping
-	lda wideok-testcode+$9000
-	clc
-	beq end
 
 	; -----------
 	; check whether the wide mapping is available,
 	; i.e. whether all 8 bits of $e802 are read back
+	; (not on the CPLD Micro-PET: write-only $e802)
+	lda wideok-testcode+$9000
+	beq nowide
 	lda #$10
 	sta $e802
 	lda $e802
 	ldx #0
 	stx $e802
 	cmp #$10
-	clc
-	bne end		; old FPGA - only Fast RAM mapping, done
+	beq nowide	; wide mapping available
+	lda #0		; old FPGA - only Fast RAM mapping
+	sta wideok-testcode+$9000
+	sta extok-testcode+$9000
+nowide
+	; pass 0 fills all ranges, pass 1 checks them
+	lda #0
+	sta pass
+ploop
+	; Fast RAM pages $00-$0f
+	lda #$00
+	ldx #$10
+	jsr testrange-testcode+$9000
+	bcs end
+
+	lda wideok-testcode+$9000
+	beq pnext
 
 	; Video RAM pages $10-$1f
 	lda #$10
-	sta first
-	lda #$20
-	sta last
+	ldx #$20
 	jsr testrange-testcode+$9000
+	bcs end
+
+	lda extok-testcode+$9000
+	beq pnext
+
+	; extended Fast RAM pages $40-$4f and extended Video RAM pages $50-$5f
+	lda #$40
+	ldx #$60
+	jsr testrange-testcode+$9000
+	bcs end
+pnext
+	inc pass
+	lda pass
+	cmp #2
+	bne ploop
+	clc
 end
 	php
 	lda #$00	; Fast RAM page 0 - normal low 32k
@@ -115,44 +145,37 @@ end
 	; set before running the test code: non-zero if the Ultra-PET/-CPU
 	; wide mapping may be available
 &wideok	.byt 0
+	; set before running the test code: non-zero if the extended RAM is there
+&extok	.byt 0
 
 	; -----------
-	; test pages first to last-1
+	; fill (pass 0) or check (pass 1) pages a to x-1
 	; returns c=0 if ok, c=1 if error with y=page and x=offset
 testrange .(
-	.(
-	; start pattern
-	lda #$55
+	sta first
+	stx last
+	; start pattern, different for each range
+	clc
+	adc #$55
 	sta patt
 
-	; fill
 	ldy first
-fill	sty $e802
+page	sty $e802	; 32k page
 
+	lda pass
+	bne check
+
+	; fill
 	ldx #0
 floop	lda patt
 	sta TESTAREA,x
 	inc patt
 	inx
 	bne floop
-	inc patt	; change for next iteration
-
-	iny
-	cpy last
-	bne fill
-	.)
-
-	; -----------
-	.(
-	; start pattern
-	lda #$55
-	sta patt
+	beq next	; always
 
 	; check
-	ldy first
-check	sty $e802	; 32k page
-
-	; self-modifying code
+check	; self-modifying code
 	tya
 	lsr
 	sta cmpl+$9000-testcode+3	; bank byte
@@ -170,11 +193,11 @@ cmpl	cmp TESTAREA+$010000,x
 	inc patt
 	inx
 	bne cloop
-	inc patt
+
+next	inc patt	; change for next page
 	iny
 	cpy last
-	bne check
-	.)
+	bne page
 
 	clc
 	.byt $24
@@ -188,6 +211,8 @@ err	sec
 patt	=$9100
 first	=$9101
 last	=$9102
+pass	=$9103
 	.)
 
 	.)
+

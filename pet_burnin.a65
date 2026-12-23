@@ -30,6 +30,7 @@
 #define	MODE_40COL	%00010000
 #define	MODE_2MHZ	%00001000
 #define	MODE_ULTRACOL	%00000100	/* new Micro-/Ulti-PETs with colour RAM */
+#define	MODE_EXTRAM	%00000010	/* Ultra-CPU 3.0A: extended RAM in banks $20-$2F */
 #define	MODE_ANY	%00000001	
 
 #define	SYSPORT		$efe0
@@ -689,6 +690,13 @@ tests
 	.byt 0,0
 	.word test_map32k
 
+	; high 32k bank register $e80b (current FPGAs; N/A on older ones)
+	.byt 0,1
+	.byt 0,MODE_ULTRACOL
+	.word m_upet_hibank
+	.byt 0,0
+	.word test_hibank
+
 	.byt 0,1
 	.byt 0,MODE_UPET
 	.word m_upet_vmap
@@ -755,6 +763,19 @@ tests
 	.byt 0,MODE_UPET
 	.word m_upet_bank2
 	.byt 9,$10
+	.word test_upmem
+
+	; extended RAM of the Ultra-CPU 3.0A
+	.byt 0,1
+	.byt 0,MODE_EXTRAM
+	.word m_upet_bank3
+	.byt $20,$28
+	.word test_upmem
+
+	.byt 0,1
+	.byt 0,MODE_EXTRAM
+	.word m_upet_bank4
+	.byt $28,$30
 	.word test_upmem
 #endif
 	; end marker
@@ -936,11 +957,14 @@ m_csa_hm4	.asc "HIMEM EC000-EFFFF",0
 m_csa_atna	.asc "IEEE 488 ATNA",0
 
 m_upet_32k	.asc "UPET LOW 32K MAP",0
+m_upet_hibank	.asc "UPET HIGH 32K MAP",0
 m_upet_speed	.asc "UPET SPEED (60HZ)",0
 m_ultra_speed	.asc "UPET SPEED (50HZ)",0
 m_upet_rtc	.asc "UPET SRAM/RTC",0
 m_upet_bank1 	.asc "UPET BANK 1-7",0
 m_upet_bank2 	.asc "UPET BANK 9-F",0
+m_upet_bank3 	.asc "UPET XRAM 20-27",0
+m_upet_bank4 	.asc "UPET XRAM 28-2F",0
 
 
 initmsg
@@ -993,6 +1017,7 @@ intvect	.byt $aa
 
 	; Micro-PET
 #include "upet/test_map32k.a65"
+#include "upet/test_hibank.a65"
 #include "upet/test_vmap.a65"
 #include "upet/test_wprom.a65"
 #include "upet/test_speed.a65"

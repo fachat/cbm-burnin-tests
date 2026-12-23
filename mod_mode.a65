@@ -251,6 +251,38 @@ noultra	sty $8800
 restvc	sty $e800
 
 ckdone
+	; extended RAM (Ultra-CPU 3.0A): 1M more RAM in banks $20-$2F, the
+	; upper bytes of the 16 bit wide RAM chips. On the other boards these
+	; banks are a mirror of banks $00-$0F. Only on the current FPGAs.
+	; Note: X holds the original value of $9000 here
+	.(
+	lda mode
+	and #MODE_ULTRACOL
+	beq noext
+	lda $010000		; save, in case the banks are mirrors
+	pha
+	lda $210000
+	pha
+	lda #$55
+	sta $010000
+	lda #$aa
+	sta $210000		; a mirror would overwrite $010000
+	lda $010000
+	cmp #$55
+	bne noext1
+	lda $210000
+	cmp #$aa
+	bne noext1
+	lda mode
+	ora #MODE_EXTRAM
+	sta mode
+noext1	pla			; restore in reverse order
+	sta $210000
+	pla
+	sta $010000
+noext
+	.)
+
 	; move restore of 8296 mode after colour check
 	; as 8296 disables colour mem mapping in second half
 	; of $8xxx window, so ultra check would always fail.	
